@@ -122,7 +122,7 @@ export default function PathPickerScreen() {
 
 
     const handleSelectPath = React.useCallback(() => {
-        const pathToUse = customPath.trim() || machine?.metadata?.homeDir || '/home';
+        const pathToUse = customPath.trim() || machine?.metadata?.homeDir || '~';
         // Pass path back via navigation params (main's pattern, received by new/index.tsx)
         const state = navigation.getState();
         const previousRoute = state?.routes?.[state.index - 1];
@@ -212,7 +212,7 @@ export default function PathPickerScreen() {
                                         ref={inputRef}
                                         value={customPath}
                                         onChangeText={setCustomPath}
-                                        placeholder="Enter path (e.g. /home/user/projects)"
+                                        placeholder="Enter path (e.g. ~/projects)"
                                         maxHeight={76}
                                         paddingTop={8}
                                         paddingBottom={8}
@@ -258,7 +258,7 @@ export default function PathPickerScreen() {
                         {recentPaths.length === 0 && (
                             <ItemGroup title="Suggested Paths">
                                 {(() => {
-                                    const homeDir = machine.metadata?.homeDir || '/home';
+                                    const homeDir = machine.metadata?.homeDir || '~';
                                     const suggestedPaths = [
                                         homeDir,
                                         `${homeDir}/projects`,

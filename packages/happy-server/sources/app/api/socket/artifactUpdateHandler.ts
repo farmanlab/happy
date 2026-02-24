@@ -30,7 +30,8 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                 where: {
                     id: artifactId,
                     accountId: userId
-                }
+                },
+                select: { id: true, header: true, headerVersion: true, body: true, bodyVersion: true, seq: true, createdAt: true, updatedAt: true }
             });
 
             if (!artifact) {
@@ -116,7 +117,8 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                 where: {
                     id: artifactId,
                     accountId: userId
-                }
+                },
+                select: { id: true, header: true, headerVersion: true, body: true, bodyVersion: true, seq: true }
             });
 
             if (!currentArtifact) {
@@ -195,7 +197,8 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                     where: {
                         id: artifactId,
                         accountId: userId
-                    }
+                    },
+                    select: { id: true, header: true, headerVersion: true, body: true, bodyVersion: true }
                 });
 
                 const response: any = { result: 'version-mismatch' };
@@ -275,7 +278,8 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
 
             // Check if artifact already exists
             const existingArtifact = await db.artifact.findUnique({
-                where: { id }
+                where: { id },
+                select: { id: true, accountId: true, header: true, headerVersion: true, body: true, bodyVersion: true, seq: true, createdAt: true, updatedAt: true }
             });
 
             if (existingArtifact) {
@@ -315,7 +319,8 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                     bodyVersion: 1,
                     dataEncryptionKey: privacyKit.decodeBase64(dataEncryptionKey),
                     seq: 0
-                }
+                },
+                select: { id: true, header: true, headerVersion: true, body: true, bodyVersion: true, seq: true, createdAt: true, updatedAt: true }
             });
 
             // Emit new-artifact event
@@ -371,7 +376,8 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                 where: {
                     id: artifactId,
                     accountId: userId
-                }
+                },
+                select: { id: true }
             });
 
             if (!artifact) {

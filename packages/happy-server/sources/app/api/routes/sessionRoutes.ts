@@ -1,12 +1,46 @@
 import { eventRouter, buildNewSessionUpdate } from "@/app/events/eventRouter";
 import { type Fastify } from "../types";
-import { db } from "@/storage/db";
+import { db, getPGlite } from "@/storage/db";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { log } from "@/utils/log";
 import { randomKeyNaked } from "@/utils/randomKeyNaked";
 import { allocateUserSeq } from "@/storage/seq";
 import { sessionDelete } from "@/app/session/sessionDelete";
+
+// PGlite cannot read Prisma Bytes columns - read via raw SQL instead
+const isPGlite = !!process.env.PGLITE_DIR;
+
+/** Read session dataEncryptionKey from PGlite via raw SQL */
+async function readSessionDEK(sessionId: string): Promise<string | null> {
+    const pg = getPGlite();
+    if (!pg) return null;
+    const result = await pg.query<{ dek: string | null }>(
+        `SELECT encode("dataEncryptionKey", 'base64') as dek FROM "Session" WHERE id = $1`,
+        [sessionId]
+    );
+    return result.rows[0]?.dek?.replace(/\n/g, '') ?? null;
+}
+
+/** Batch-read session DEKs from PGlite */
+async function readSessionDEKs(sessionIds: string[]): Promise<Map<string, string | null>> {
+    const pg = getPGlite();
+    if (!pg || sessionIds.length === 0) return new Map();
+    const placeholders = sessionIds.map((_, i) => `$${i + 1}`).join(',');
+    const result = await pg.query<{ id: string, dek: string | null }>(
+        `SELECT id, encode("dataEncryptionKey", 'base64') as dek FROM "Session" WHERE id IN (${placeholders})`,
+        sessionIds
+    );
+    return new Map(result.rows.map(r => [r.id, r.dek?.replace(/\n/g, '') ?? null]));
+}
+
+/** Get DEK from Prisma result (non-PGlite only) */
+function getSessionDEKFromPrisma(session: any): string | null {
+    if (!isPGlite && session.dataEncryptionKey) {
+        return Buffer.from(session.dataEncryptionKey).toString('base64');
+    }
+    return null;
+}
 
 export function sessionRoutes(app: Fastify) {
 
@@ -29,41 +63,31 @@ export function sessionRoutes(app: Fastify) {
                 metadataVersion: true,
                 agentState: true,
                 agentStateVersion: true,
-                dataEncryptionKey: true,
+                dataEncryptionKey: !isPGlite,
                 active: true,
                 lastActiveAt: true,
-                // messages: {
-                //     orderBy: { seq: 'desc' },
-                //     take: 1,
-                //     select: {
-                //         id: true,
-                //         seq: true,
-                //         content: true,
-                //         localId: true,
-                //         createdAt: true
-                //     }
-                // }
             }
         });
 
+        const dekMap = isPGlite
+            ? await readSessionDEKs(sessions.map(s => s.id))
+            : null;
+
         return reply.send({
             sessions: sessions.map((v) => {
-                // const lastMessage = v.messages[0];
-                const sessionUpdatedAt = v.updatedAt.getTime();
-                // const lastMessageCreatedAt = lastMessage ? lastMessage.createdAt.getTime() : 0;
-
+                const dek = dekMap ? (dekMap.get(v.id) ?? null) : getSessionDEKFromPrisma(v);
                 return {
                     id: v.id,
                     seq: v.seq,
                     createdAt: v.createdAt.getTime(),
-                    updatedAt: sessionUpdatedAt,
+                    updatedAt: v.updatedAt.getTime(),
                     active: v.active,
                     activeAt: v.lastActiveAt.getTime(),
                     metadata: v.metadata,
                     metadataVersion: v.metadataVersion,
                     agentState: v.agentState,
                     agentStateVersion: v.agentStateVersion,
-                    dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
+                    dataEncryptionKey: dek,
                     lastMessage: null
                 };
             })
@@ -99,11 +123,15 @@ export function sessionRoutes(app: Fastify) {
                 metadataVersion: true,
                 agentState: true,
                 agentStateVersion: true,
-                dataEncryptionKey: true,
+                dataEncryptionKey: !isPGlite,
                 active: true,
                 lastActiveAt: true,
             }
         });
+
+        const dekMap = isPGlite
+            ? await readSessionDEKs(sessions.map(s => s.id))
+            : null;
 
         return reply.send({
             sessions: sessions.map((v) => ({
@@ -117,7 +145,7 @@ export function sessionRoutes(app: Fastify) {
                 metadataVersion: v.metadataVersion,
                 agentState: v.agentState,
                 agentStateVersion: v.agentStateVersion,
-                dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
+                dataEncryptionKey: dekMap ? (dekMap.get(v.id) ?? null) : getSessionDEKFromPrisma(v),
             }))
         });
     });
@@ -169,7 +197,7 @@ export function sessionRoutes(app: Fastify) {
         const sessions = await db.session.findMany({
             where,
             orderBy,
-            take: limit + 1, // Fetch one extra to determine if there are more
+            take: limit + 1,
             select: {
                 id: true,
                 seq: true,
@@ -179,22 +207,24 @@ export function sessionRoutes(app: Fastify) {
                 metadataVersion: true,
                 agentState: true,
                 agentStateVersion: true,
-                dataEncryptionKey: true,
+                dataEncryptionKey: !isPGlite,
                 active: true,
                 lastActiveAt: true,
             }
         });
 
-        // Check if there are more results
         const hasNext = sessions.length > limit;
         const resultSessions = hasNext ? sessions.slice(0, limit) : sessions;
 
-        // Generate next cursor - simple ID-based cursor
         let nextCursor: string | null = null;
         if (hasNext && resultSessions.length > 0) {
             const lastSession = resultSessions[resultSessions.length - 1];
             nextCursor = `cursor_v1_${lastSession.id}`;
         }
+
+        const dekMap = isPGlite
+            ? await readSessionDEKs(resultSessions.map(s => s.id))
+            : null;
 
         return reply.send({
             sessions: resultSessions.map((v) => ({
@@ -208,7 +238,7 @@ export function sessionRoutes(app: Fastify) {
                 metadataVersion: v.metadataVersion,
                 agentState: v.agentState,
                 agentStateVersion: v.agentStateVersion,
-                dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
+                dataEncryptionKey: dekMap ? (dekMap.get(v.id) ?? null) : getSessionDEKFromPrisma(v),
             })),
             nextCursor,
             hasNext
@@ -230,14 +260,24 @@ export function sessionRoutes(app: Fastify) {
         const userId = request.userId;
         const { tag, metadata, dataEncryptionKey } = request.body;
 
+        const sessionSelect = {
+            id: true, seq: true, accountId: true, tag: true,
+            metadata: true, metadataVersion: true,
+            agentState: true, agentStateVersion: true,
+            dataEncryptionKey: !isPGlite,
+            active: true, lastActiveAt: true,
+            createdAt: true, updatedAt: true,
+        };
+
         const session = await db.session.findFirst({
-            where: {
-                accountId: userId,
-                tag: tag
-            }
+            where: { accountId: userId, tag },
+            select: sessionSelect,
         });
         if (session) {
             log({ module: 'session-create', sessionId: session.id, userId, tag }, `Found existing session: ${session.id} for tag ${tag}`);
+            let dek = getSessionDEKFromPrisma(session);
+            if (isPGlite) dek = await readSessionDEK(session.id);
+
             return reply.send({
                 session: {
                     id: session.id,
@@ -246,7 +286,7 @@ export function sessionRoutes(app: Fastify) {
                     metadataVersion: session.metadataVersion,
                     agentState: session.agentState,
                     agentStateVersion: session.agentStateVersion,
-                    dataEncryptionKey: session.dataEncryptionKey ? Buffer.from(session.dataEncryptionKey).toString('base64') : null,
+                    dataEncryptionKey: dek,
                     active: session.active,
                     activeAt: session.lastActiveAt.getTime(),
                     createdAt: session.createdAt.getTime(),
@@ -255,24 +295,26 @@ export function sessionRoutes(app: Fastify) {
                 }
             });
         } else {
-
-            // Resolve seq
             const updSeq = await allocateUserSeq(userId);
 
-            // Create session
             log({ module: 'session-create', userId, tag }, `Creating new session for user ${userId} with tag ${tag}`);
             const session = await db.session.create({
                 data: {
                     accountId: userId,
                     tag: tag,
                     metadata: metadata,
-                    dataEncryptionKey: dataEncryptionKey ? new Uint8Array(Buffer.from(dataEncryptionKey, 'base64')) : undefined
-                }
+                    dataEncryptionKey: dataEncryptionKey ? Buffer.from(dataEncryptionKey, 'base64') : undefined
+                },
+                select: sessionSelect,
             });
             log({ module: 'session-create', sessionId: session.id, userId }, `Session created: ${session.id}`);
 
-            // Emit new session update
-            const updatePayload = buildNewSessionUpdate(session, updSeq, randomKeyNaked(12));
+            // Build event payload - use original DEK from request to avoid PGlite read issue
+            const dekBuffer = dataEncryptionKey ? Buffer.from(dataEncryptionKey, 'base64') : null;
+            const updatePayload = buildNewSessionUpdate({
+                ...session,
+                dataEncryptionKey: dekBuffer,
+            }, updSeq, randomKeyNaked(12));
             log({
                 module: 'session-create',
                 userId,
@@ -294,7 +336,7 @@ export function sessionRoutes(app: Fastify) {
                     metadataVersion: session.metadataVersion,
                     agentState: session.agentState,
                     agentStateVersion: session.agentStateVersion,
-                    dataEncryptionKey: session.dataEncryptionKey ? Buffer.from(session.dataEncryptionKey).toString('base64') : null,
+                    dataEncryptionKey: dataEncryptionKey || null,
                     active: session.active,
                     activeAt: session.lastActiveAt.getTime(),
                     createdAt: session.createdAt.getTime(),
@@ -321,7 +363,8 @@ export function sessionRoutes(app: Fastify) {
             where: {
                 id: sessionId,
                 accountId: userId
-            }
+            },
+            select: { id: true }
         });
 
         if (!session) {

@@ -129,7 +129,10 @@ export async function claudeLocalLauncher(session: Session): Promise<LauncherRes
                     break;
                 }
             } catch (e) {
-                logger.debug('[local]: launch error', e);
+                logger.debug('[local]: launch error', e instanceof Error ? e.message : e);
+                if (e instanceof Error && e.stack) {
+                    logger.debug('[local]: launch error stack', e.stack);
+                }
                 // If Claude exited with non-zero exit code, propagate it
                 if (e instanceof ExitCodeError) {
                     session.client.closeClaudeSessionTurn('failed');

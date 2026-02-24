@@ -30,6 +30,7 @@ import { spawnHappyCLI } from './utils/spawnHappyCLI'
 import { claudeCliPath } from './claude/claudeLocal'
 import { execFileSync } from 'node:child_process'
 import { extractNoSandboxFlag } from './utils/sandboxFlags'
+import { configuration } from './configuration'
 
 
 (async () => {
@@ -92,6 +93,52 @@ import { extractNoSandboxFlag } from './utils/sandboxFlags'
         console.error(error)
       }
       process.exit(1)
+    }
+    return;
+  } else if (subcommand === 'server') {
+    const serverSubcommand = args[1]
+    if (serverSubcommand === 'set') {
+      const url = args[2]
+      if (!url) {
+        console.error(chalk.red('Error: Server URL required'))
+        console.log('Usage: happy server set <url>')
+        process.exit(1)
+      }
+      try {
+        new URL(url)
+      } catch {
+        console.error(chalk.red('Error: Invalid URL format'))
+        process.exit(1)
+      }
+      const { updateSettings } = await import('./persistence')
+      await updateSettings(settings => ({ ...settings, serverUrl: url }))
+      console.log(`Server URL set to: ${chalk.green(url)}`)
+      process.exit(0)
+    } else if (serverSubcommand === 'get') {
+      console.log(`Server URL: ${chalk.blue(configuration.serverUrl)}`)
+      console.log(`Webapp URL: ${chalk.blue(configuration.webappUrl)}`)
+      if (process.env.HAPPY_SERVER_URL) {
+        console.log(chalk.gray(`(from HAPPY_SERVER_URL env var)`))
+      }
+      process.exit(0)
+    } else if (serverSubcommand === 'reset') {
+      const { updateSettings } = await import('./persistence')
+      await updateSettings(settings => {
+        const { serverUrl: _, ...rest } = settings
+        return rest as any
+      })
+      console.log('Server URL reset to default')
+      process.exit(0)
+    } else {
+      console.log(`
+${chalk.bold('happy server')} - Server configuration
+
+${chalk.bold('Usage:')}
+  happy server set <url>    Set custom server URL
+  happy server get          Show current server URL
+  happy server reset        Reset to default server
+`)
+      process.exit(0)
     }
     return;
   } else if (subcommand === 'bye') {
@@ -636,6 +683,7 @@ ${chalk.bold('Usage:')}
   happy gemini            Start Gemini mode (ACP)
   happy acp               Start a generic ACP-compatible agent
   happy connect           Connect AI vendor API keys
+  happy server            Configure custom server URL
   happy sandbox           Configure and manage OS-level sandboxing
   happy notify            Send push notification
   happy daemon            Manage background service that allows

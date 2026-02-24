@@ -17,7 +17,7 @@ import { writeDaemonState, DaemonLocallyPersistedState, readDaemonState, acquire
 
 import { cleanupDaemonState, isDaemonRunningCurrentlyInstalledHappyVersion, stopDaemon } from './controlClient';
 import { startDaemonControlServer } from './controlServer';
-import { readFileSync } from 'fs';
+import { readFileSync, constants as fsConstants } from 'fs';
 import { join } from 'path';
 import { projectPath } from '@/projectPath';
 import { getTmuxUtilities, isTmuxAvailable, parseTmuxSessionIdentifier, formatTmuxSessionIdentifier } from '@/utils/tmux';
@@ -219,12 +219,28 @@ export async function startDaemon(): Promise<void> {
     const spawnSession = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
       logger.debugLargeJson('[DAEMON RUN] Spawning session', options);
 
-      const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
+      let { directory } = options;
+      const { sessionId, machineId, approvedNewDirectoryCreation = true } = options;
       let directoryCreated = false;
+
+      // Resolve ~ to home directory
+      if (directory === '~' || directory.startsWith('~/')) {
+        directory = directory === '~' ? os.homedir() : directory.replace(/^~/, os.homedir());
+        logger.debug(`[DAEMON RUN] Resolved ~ to: ${directory}`);
+      }
 
       try {
         await fs.access(directory);
         logger.debug(`[DAEMON RUN] Directory exists: ${directory}`);
+
+        // Verify the directory is writable (catches SIP-protected dirs like /System/Volumes/Data/home on macOS)
+        try {
+          await fs.access(directory, fsConstants.W_OK);
+        } catch {
+          const fallback = os.homedir();
+          logger.debug(`[DAEMON RUN] Directory ${directory} is not writable, falling back to home directory: ${fallback}`);
+          directory = fallback;
+        }
       } catch (error) {
         logger.debug(`[DAEMON RUN] Directory doesn't exist, creating: ${directory}`);
 

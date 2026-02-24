@@ -220,6 +220,8 @@ interface Settings {
   machineIdConfirmedByServer?: boolean
   daemonAutoStartWhenRunningHappy?: boolean
   chromeMode?: boolean  // Default Chrome mode setting for Claude
+  // Custom server URL (overrides HAPPY_SERVER_URL env var)
+  serverUrl?: string
   // Profile management settings (synced with happy app)
   activeProfileId?: string
   profiles: AIBackendProfile[]

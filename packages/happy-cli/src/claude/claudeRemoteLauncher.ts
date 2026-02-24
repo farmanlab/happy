@@ -402,10 +402,14 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
                 }
             } catch (e) {
-                logger.debug('[remote]: launch error', e);
+                logger.debug('[remote]: launch error', e instanceof Error ? e.message : e);
+                if (e instanceof Error && e.stack) {
+                    logger.debug('[remote]: launch error stack', e.stack);
+                }
                 if (!exitReason) {
                     session.client.closeClaudeSessionTurn('failed');
-                    session.client.sendSessionEvent({ type: 'message', message: 'Process exited unexpectedly' });
+                    const errorDetail = e instanceof Error ? e.message : 'Unknown error';
+                    session.client.sendSessionEvent({ type: 'message', message: `Process exited unexpectedly: ${errorDetail}` });
                     continue;
                 }
             } finally {

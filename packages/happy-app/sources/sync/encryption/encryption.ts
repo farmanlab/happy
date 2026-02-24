@@ -162,13 +162,16 @@ export class Encryption {
     async decryptEncryptionKey(encrypted: string) {
         const encryptedKey = decodeBase64(encrypted, 'base64');
         if (encryptedKey[0] !== 0) {
+            console.error(`❌ [Encryption] decryptEncryptionKey: version byte mismatch, got ${encryptedKey[0]}, expected 0. Total length=${encryptedKey.length}`);
             return null;
         }
 
         const decrypted = decryptBox(encryptedKey.slice(1), this.contentKeyPair.privateKey);
         if (!decrypted) {
+            console.error(`❌ [Encryption] decryptEncryptionKey: decryptBox failed. Encrypted payload length=${encryptedKey.length - 1}, privateKey length=${this.contentKeyPair.privateKey.length}`);
             return null;
         }
+        console.log(`✅ [Encryption] decryptEncryptionKey: success, decrypted key length=${decrypted.length}`);
         return decrypted;
     }
 

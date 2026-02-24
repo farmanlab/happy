@@ -340,7 +340,10 @@ export function query(config: {
 
     // Spawn Claude Code process
     // Use clean env for global claude to avoid local node_modules/.bin taking precedence
-    const spawnEnv = isCommandOnly ? getCleanEnv() : process.env
+    // Always remove CLAUDECODE env var to prevent "nested session" detection when spawned from daemon
+    const baseEnv = isCommandOnly ? getCleanEnv() : { ...process.env }
+    delete baseEnv.CLAUDECODE
+    const spawnEnv = baseEnv
     logDebug(`Spawning Claude Code process: ${spawnCommand} ${spawnArgs.join(' ')} (using ${isCommandOnly ? 'clean' : 'normal'} env)`)
 
     const child = spawn(spawnCommand, spawnArgs, {
@@ -361,12 +364,13 @@ export function query(config: {
         childStdin = child.stdin
     }
 
-    // Handle stderr in debug mode
-    if (process.env.DEBUG) {
-        child.stderr.on('data', (data) => {
-            console.error('Claude Code stderr:', data.toString())
-        })
-    }
+    // Capture stderr for error diagnostics
+    let stderrOutput = ''
+    child.stderr.on('data', (data) => {
+        const text = data.toString()
+        stderrOutput += text
+        logger.debug('[Claude SDK] stderr:', text.trimEnd())
+    })
 
     // Setup cleanup
     const cleanup = () => {
@@ -385,7 +389,8 @@ export function query(config: {
                 query.setError(new AbortError('Claude Code process aborted by user'))
             }
             if (code !== 0) {
-                query.setError(new Error(`Claude Code process exited with code ${code}`))
+                const stderrInfo = stderrOutput.trim() ? `: ${stderrOutput.trim().slice(0, 500)}` : ''
+                query.setError(new Error(`Claude Code process exited with code ${code}${stderrInfo}`))
             } else {
                 resolve()
             }

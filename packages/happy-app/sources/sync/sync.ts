@@ -721,13 +721,16 @@ class Sync {
         const sessionKeys = new Map<string, Uint8Array | null>();
         for (const session of sessions) {
             if (session.dataEncryptionKey) {
+                console.log(`🔑 [fetchSessions] Decrypting data key for session ${session.id}, key length=${session.dataEncryptionKey.length}`);
                 let decrypted = await this.encryption.decryptEncryptionKey(session.dataEncryptionKey);
                 if (!decrypted) {
-                    console.error(`Failed to decrypt data encryption key for session ${session.id}`);
+                    console.error(`❌ [fetchSessions] Failed to decrypt data encryption key for session ${session.id}, first bytes of key (b64): ${session.dataEncryptionKey.substring(0, 40)}...`);
                     continue;
                 }
+                console.log(`✅ [fetchSessions] Decrypted data key for session ${session.id}, key size=${decrypted.length} bytes`);
                 sessionKeys.set(session.id, decrypted);
             } else {
+                console.log(`⚠️ [fetchSessions] No dataEncryptionKey for session ${session.id}, using legacy encryption`);
                 sessionKeys.set(session.id, null);
             }
         }
@@ -1623,9 +1626,16 @@ class Sync {
                 for (let i = 0; i < decryptedMessages.length; i++) {
                     const decrypted = decryptedMessages[i];
                     if (!decrypted) {
+                        console.error(`❌ [fetchMessages] decryptMessages returned null for index ${i}, message id=${messages[i]?.id} seq=${messages[i]?.seq}`);
                         continue;
                     }
+                    if (!decrypted.content) {
+                        console.error(`❌ [fetchMessages] decrypted.content is null for id=${decrypted.id} seq=${decrypted.seq}`);
+                    }
                     const normalized = normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content);
+                    if (!normalized) {
+                        console.error(`❌ [fetchMessages] normalizeRawMessage returned null for id=${decrypted.id}, content:`, JSON.stringify(decrypted.content).substring(0, 500));
+                    }
                     if (normalized) {
                         normalizedMessages.push(normalized);
                     }
@@ -1743,9 +1753,20 @@ class Sync {
             // Decrypt message
             let lastMessage: NormalizedMessage | null = null;
             if (updateData.body.message) {
+                console.log(`🔐 [Sync] Decrypting message id=${updateData.body.message.id} seq=${updateData.body.message.seq} content.t=${updateData.body.message.content?.t} content.c.length=${updateData.body.message.content?.c?.length}`);
                 const decrypted = await encryption.decryptMessage(updateData.body.message);
+                if (!decrypted) {
+                    console.error(`❌ [Sync] decryptMessage returned null for message id=${updateData.body.message.id} seq=${updateData.body.message.seq}`);
+                } else if (!decrypted.content) {
+                    console.error(`❌ [Sync] decrypted.content is null for message id=${updateData.body.message.id} seq=${updateData.body.message.seq}`);
+                } else {
+                    console.log(`✅ [Sync] Decrypted message id=${decrypted.id}, content role=${(decrypted.content as any)?.role}, content type=${typeof decrypted.content}`);
+                }
                 if (decrypted) {
                     lastMessage = normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content);
+                    if (!lastMessage) {
+                        console.error(`❌ [Sync] normalizeRawMessage returned null for message id=${decrypted.id}, content:`, JSON.stringify(decrypted.content).substring(0, 500));
+                    }
 
                     // Check for task lifecycle events to update thinking state
                     // This ensures UI updates even if volatile activity updates are lost

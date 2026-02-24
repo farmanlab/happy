@@ -5,7 +5,7 @@
  * Environment files should be loaded using Node's --env-file flag
  */
 
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import packageJson from '../package.json'
@@ -28,10 +28,6 @@ class Configuration {
   public readonly disableCaffeinate: boolean
 
   constructor() {
-    // Server configuration - priority: parameter > environment > default
-    this.serverUrl = process.env.HAPPY_SERVER_URL || 'https://api.cluster-fluster.com'
-    this.webappUrl = process.env.HAPPY_WEBAPP_URL || 'https://app.happy.engineering'
-
     // Check if we're running as daemon based on process args
     const args = process.argv.slice(2)
     this.isDaemonProcess = args.length >= 2 && args[0] === 'daemon' && (args[1] === 'start-sync')
@@ -44,6 +40,16 @@ class Configuration {
     } else {
       this.happyHomeDir = join(homedir(), '.happy')
     }
+
+    // Server configuration - priority: env var > settings.json > default
+    const defaultServerUrl = 'https://api.cluster-fluster.com'
+    const defaultWebappUrl = 'https://app.happy.engineering'
+    const settingsServerUrl = this.readServerUrlFromSettings()
+    this.serverUrl = process.env.HAPPY_SERVER_URL || settingsServerUrl || defaultServerUrl
+    // When using a custom server and no explicit webapp URL is set,
+    // use the server URL as the webapp URL (custom servers host the web app)
+    const isCustomServer = this.serverUrl !== defaultServerUrl
+    this.webappUrl = process.env.HAPPY_WEBAPP_URL || (isCustomServer ? this.serverUrl : defaultWebappUrl)
 
     this.logsDir = join(this.happyHomeDir, 'logs')
     this.settingsFile = join(this.happyHomeDir, 'settings.json')
@@ -75,6 +81,19 @@ class Configuration {
     // Ensure directories exist
     if (!existsSync(this.logsDir)) {
       mkdirSync(this.logsDir, { recursive: true })
+    }
+  }
+
+  // Read serverUrl from settings.json synchronously (called during construction)
+  private readServerUrlFromSettings(): string | undefined {
+    try {
+      const settingsPath = join(this.happyHomeDir, 'settings.json')
+      if (!existsSync(settingsPath)) return undefined
+      const content = readFileSync(settingsPath, 'utf8')
+      const raw = JSON.parse(content)
+      return typeof raw.serverUrl === 'string' && raw.serverUrl.trim() ? raw.serverUrl.trim() : undefined
+    } catch {
+      return undefined
     }
   }
 }

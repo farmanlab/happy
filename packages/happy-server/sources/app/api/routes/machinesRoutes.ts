@@ -1,11 +1,61 @@
 import { eventRouter } from "@/app/events/eventRouter";
 import { Fastify } from "../types";
 import { z } from "zod";
-import { db } from "@/storage/db";
+import { db, getPGlite } from "@/storage/db";
 import { log } from "@/utils/log";
 import { randomKeyNaked } from "@/utils/randomKeyNaked";
 import { allocateUserSeq } from "@/storage/seq";
 import { buildNewMachineUpdate, buildUpdateMachineUpdate } from "@/app/events/eventRouter";
+
+// PGlite does not support Prisma Bytes type correctly on read
+// Prisma adapter throws "Inconsistent column data" when reading bytea columns from PGlite
+// Workaround: exclude from Prisma select and read via raw SQL separately
+const isPGlite = !!process.env.PGLITE_DIR;
+
+// Shared select - always exclude dataEncryptionKey in PGlite (read it via raw SQL instead)
+const machineSelect = {
+    id: true, accountId: true, metadata: true, metadataVersion: true,
+    daemonState: true, daemonStateVersion: true,
+    dataEncryptionKey: !isPGlite,
+    active: true, lastActiveAt: true, createdAt: true, updatedAt: true, seq: true,
+};
+
+/**
+ * Read dataEncryptionKey from PGlite using raw SQL (bypasses Prisma Bytes bug).
+ * Returns base64 string or null.
+ */
+async function readPGliteDEK(machineId: string): Promise<string | null> {
+    const pg = getPGlite();
+    if (!pg) return null;
+    const result = await pg.query<{ dek: string | null }>(
+        `SELECT encode("dataEncryptionKey", 'base64') as dek FROM "Machine" WHERE id = $1`,
+        [machineId]
+    );
+    // PostgreSQL encode('base64') wraps at 76 chars - strip newlines
+    return result.rows[0]?.dek?.replace(/\n/g, '') ?? null;
+}
+
+/**
+ * Read dataEncryptionKey for multiple machines from PGlite.
+ */
+async function readPGliteDEKs(machineIds: string[]): Promise<Map<string, string | null>> {
+    const pg = getPGlite();
+    if (!pg || machineIds.length === 0) return new Map();
+    const placeholders = machineIds.map((_, i) => `$${i + 1}`).join(',');
+    const result = await pg.query<{ id: string, dek: string | null }>(
+        `SELECT id, encode("dataEncryptionKey", 'base64') as dek FROM "Machine" WHERE id IN (${placeholders})`,
+        machineIds
+    );
+    return new Map(result.rows.map(r => [r.id, r.dek?.replace(/\n/g, '') ?? null]));
+}
+
+/** Get dataEncryptionKey as base64 from a Prisma result or PGlite raw SQL */
+function getDEKFromPrisma(machine: any): string | null {
+    if (!isPGlite && 'dataEncryptionKey' in machine && machine.dataEncryptionKey) {
+        return Buffer.from(machine.dataEncryptionKey as Uint8Array).toString('base64');
+    }
+    return null;
+}
 
 export function machinesRoutes(app: Fastify) {
     app.post('/v1/machines', {
@@ -27,12 +77,32 @@ export function machinesRoutes(app: Fastify) {
             where: {
                 accountId: userId,
                 id: id
-            }
+            },
+            select: machineSelect,
         });
 
         if (machine) {
-            // Machine exists - just return it
+            // Machine exists - return it (and backfill dataEncryptionKey if missing)
             log({ module: 'machines', machineId: id, userId }, 'Found existing machine');
+
+            let dek = getDEKFromPrisma(machine);
+
+            // PGlite: read dek via raw SQL
+            if (isPGlite) {
+                dek = await readPGliteDEK(id);
+            }
+
+            // Backfill dataEncryptionKey if it was NULL but client provides one
+            if (!dek && dataEncryptionKey) {
+                log({ module: 'machines', machineId: id }, 'Backfilling dataEncryptionKey');
+                await db.machine.update({
+                    where: { id },
+                    data: { dataEncryptionKey: Buffer.from(dataEncryptionKey, 'base64') },
+                    select: { id: true },
+                });
+                dek = dataEncryptionKey;
+            }
+
             return reply.send({
                 machine: {
                     id: machine.id,
@@ -40,9 +110,9 @@ export function machinesRoutes(app: Fastify) {
                     metadataVersion: machine.metadataVersion,
                     daemonState: machine.daemonState,
                     daemonStateVersion: machine.daemonStateVersion,
-                    dataEncryptionKey: machine.dataEncryptionKey ? Buffer.from(machine.dataEncryptionKey).toString('base64') : null,
+                    dataEncryptionKey: dek,
                     active: machine.active,
-                    activeAt: machine.lastActiveAt.getTime(),  // Return as activeAt for API consistency
+                    activeAt: machine.lastActiveAt.getTime(),
                     createdAt: machine.createdAt.getTime(),
                     updatedAt: machine.updatedAt.getTime()
                 }
@@ -59,19 +129,22 @@ export function machinesRoutes(app: Fastify) {
                     metadataVersion: 1,
                     daemonState: daemonState || null,
                     daemonStateVersion: daemonState ? 1 : 0,
-                    dataEncryptionKey: dataEncryptionKey ? new Uint8Array(Buffer.from(dataEncryptionKey, 'base64')) : undefined,
-                    // Default to offline - in case the user does not start daemon
+                    dataEncryptionKey: dataEncryptionKey ? Buffer.from(dataEncryptionKey, 'base64') : undefined,
                     active: false,
-                    // lastActiveAt and activeAt defaults to now() in schema
-                }
+                },
+                select: machineSelect, // Exclude dataEncryptionKey in PGlite to avoid read error
             });
 
             // Emit both new-machine and update-machine events for backward compatibility
             const updSeq1 = await allocateUserSeq(userId);
             const updSeq2 = await allocateUserSeq(userId);
-            
-            // Emit new-machine event with all data including dataEncryptionKey
-            const newMachinePayload = buildNewMachineUpdate(newMachine, updSeq1, randomKeyNaked(12));
+
+            // Build new-machine event - use original dataEncryptionKey from request (avoids PGlite read issue)
+            const dekBuffer = dataEncryptionKey ? Buffer.from(dataEncryptionKey, 'base64') : null;
+            const newMachinePayload = buildNewMachineUpdate({
+                ...newMachine,
+                dataEncryptionKey: dekBuffer as Uint8Array | null,
+            }, updSeq1, randomKeyNaked(12));
             eventRouter.emitUpdate({
                 userId,
                 payload: newMachinePayload,
@@ -97,7 +170,7 @@ export function machinesRoutes(app: Fastify) {
                     metadataVersion: newMachine.metadataVersion,
                     daemonState: newMachine.daemonState,
                     daemonStateVersion: newMachine.daemonStateVersion,
-                    dataEncryptionKey: newMachine.dataEncryptionKey ? Buffer.from(newMachine.dataEncryptionKey).toString('base64') : null,
+                    dataEncryptionKey: dataEncryptionKey || null,
                     active: newMachine.active,
                     activeAt: newMachine.lastActiveAt.getTime(),  // Return as activeAt for API consistency
                     createdAt: newMachine.createdAt.getTime(),
@@ -116,22 +189,33 @@ export function machinesRoutes(app: Fastify) {
 
         const machines = await db.machine.findMany({
             where: { accountId: userId },
-            orderBy: { lastActiveAt: 'desc' }
+            orderBy: { lastActiveAt: 'desc' },
+            select: machineSelect,
         });
 
-        return machines.map(m => ({
-            id: m.id,
-            metadata: m.metadata,
-            metadataVersion: m.metadataVersion,
-            daemonState: m.daemonState,
-            daemonStateVersion: m.daemonStateVersion,
-            dataEncryptionKey: m.dataEncryptionKey ? Buffer.from(m.dataEncryptionKey).toString('base64') : null,
-            seq: m.seq,
-            active: m.active,
-            activeAt: m.lastActiveAt.getTime(),
-            createdAt: m.createdAt.getTime(),
-            updatedAt: m.updatedAt.getTime()
-        }));
+        // PGlite: batch-read dataEncryptionKeys via raw SQL
+        const dekMap = isPGlite
+            ? await readPGliteDEKs(machines.map(m => m.id))
+            : null;
+
+        return machines.map(m => {
+            const dek = dekMap
+                ? (dekMap.get(m.id) ?? null)
+                : getDEKFromPrisma(m);
+            return {
+                id: m.id,
+                metadata: m.metadata,
+                metadataVersion: m.metadataVersion,
+                daemonState: m.daemonState,
+                daemonStateVersion: m.daemonStateVersion,
+                dataEncryptionKey: dek,
+                seq: m.seq,
+                active: m.active,
+                activeAt: m.lastActiveAt.getTime(),
+                createdAt: m.createdAt.getTime(),
+                updatedAt: m.updatedAt.getTime()
+            };
+        });
     });
 
     // GET /v1/machines/:id - Get single machine by ID
@@ -150,11 +234,17 @@ export function machinesRoutes(app: Fastify) {
             where: {
                 accountId: userId,
                 id: id
-            }
+            },
+            select: machineSelect,
         });
 
         if (!machine) {
             return reply.code(404).send({ error: 'Machine not found' });
+        }
+
+        let dek = getDEKFromPrisma(machine);
+        if (isPGlite) {
+            dek = await readPGliteDEK(id);
         }
 
         return {
@@ -164,7 +254,7 @@ export function machinesRoutes(app: Fastify) {
                 metadataVersion: machine.metadataVersion,
                 daemonState: machine.daemonState,
                 daemonStateVersion: machine.daemonStateVersion,
-                dataEncryptionKey: machine.dataEncryptionKey ? Buffer.from(machine.dataEncryptionKey).toString('base64') : null,
+                dataEncryptionKey: dek,
                 seq: machine.seq,
                 active: machine.active,
                 activeAt: machine.lastActiveAt.getTime(),

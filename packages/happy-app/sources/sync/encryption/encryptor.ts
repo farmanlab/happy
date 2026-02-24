@@ -104,20 +104,25 @@ export class AES256Encryption implements Encryptor, Decryptor {
     async decrypt(data: Uint8Array[]): Promise<(any | null)[]> {
         // Process as batch, not Promise.all - more efficient
         const results: (any | null)[] = [];
-        for (const item of data) {
+        for (let idx = 0; idx < data.length; idx++) {
+            const item = data[idx];
             try {
                 if (item[0] !== 0) {
+                    console.error(`❌ [AES256] Version byte mismatch: got ${item[0]}, expected 0 (item ${idx}, length=${item.length})`);
                     results.push(null);
                     continue;
                 }
-                const decryptedString = await decryptAESGCMString(encodeBase64(item.slice(1)), this.secretKeyB64);
+                const payloadB64 = encodeBase64(item.slice(1));
+                const decryptedString = await decryptAESGCMString(payloadB64, this.secretKeyB64);
                 if (!decryptedString) {
+                    console.error(`❌ [AES256] decryptAESGCMString returned falsy (item ${idx}, payload length=${item.length - 1})`);
                     results.push(null);
                 } else {
                     // Parse JSON string back to object
                     results.push(JSON.parse(decryptedString));
                 }
             } catch (error) {
+                console.error(`❌ [AES256] decrypt exception (item ${idx}, length=${item.length}):`, error);
                 results.push(null);
             }
         }

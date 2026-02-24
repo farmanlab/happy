@@ -96,7 +96,8 @@ export function artifactsRoutes(app: Fastify) {
                 where: {
                     id,
                     accountId: userId
-                }
+                },
+                select: { id: true, header: true, headerVersion: true, body: true, bodyVersion: true, dataEncryptionKey: true, seq: true, createdAt: true, updatedAt: true }
             });
 
             if (!artifact) {
@@ -157,7 +158,8 @@ export function artifactsRoutes(app: Fastify) {
         try {
             // Check if artifact exists
             const existingArtifact = await db.artifact.findUnique({
-                where: { id }
+                where: { id },
+                select: { id: true, accountId: true, header: true, headerVersion: true, body: true, bodyVersion: true, dataEncryptionKey: true, seq: true, createdAt: true, updatedAt: true }
             });
 
             if (existingArtifact) {
@@ -195,7 +197,8 @@ export function artifactsRoutes(app: Fastify) {
                     bodyVersion: 1,
                     dataEncryptionKey: privacyKit.decodeBase64(dataEncryptionKey),
                     seq: 0
-                }
+                },
+                select: { id: true, header: true, headerVersion: true, body: true, bodyVersion: true, dataEncryptionKey: true, seq: true, createdAt: true, updatedAt: true }
             });
 
             // Emit new-artifact event
@@ -272,7 +275,8 @@ export function artifactsRoutes(app: Fastify) {
                 where: {
                     id,
                     accountId: userId
-                }
+                },
+                select: { id: true, header: true, headerVersion: true, body: true, bodyVersion: true, seq: true }
             });
 
             if (!currentArtifact) {
@@ -384,7 +388,8 @@ export function artifactsRoutes(app: Fastify) {
                 where: {
                     id,
                     accountId: userId
-                }
+                },
+                select: { id: true }
             });
 
             if (!artifact) {
