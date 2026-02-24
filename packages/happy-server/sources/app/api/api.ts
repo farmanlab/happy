@@ -22,6 +22,7 @@ import { userRoutes } from "./routes/userRoutes";
 import { feedRoutes } from "./routes/feedRoutes";
 import { kvRoutes } from "./routes/kvRoutes";
 import { v3SessionRoutes } from "./routes/v3SessionRoutes";
+import { terminalConnectRoutes } from "./routes/terminalConnectRoutes";
 import { isLocalStorage, getLocalFilesDir } from "@/storage/files";
 import * as path from "path";
 import * as fs from "fs";
@@ -73,6 +74,9 @@ export async function startApi() {
             reply.send(stream);
         });
     }
+
+    // Terminal connect page (before API routes, serves HTML)
+    terminalConnectRoutes(typed);
 
     // Routes
     authRoutes(typed);
